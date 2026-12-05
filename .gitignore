@@ -1,0 +1,5 @@
+.git
+.gradio
+.vscode
+
+**/*__pycache__
