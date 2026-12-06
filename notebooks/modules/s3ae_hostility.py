@@ -16,6 +16,7 @@ import json
 import math
 import random
 from dataclasses import dataclass
+from numbers import Integral
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -78,7 +79,7 @@ class GenerationResult:
     diagnostics: pd.DataFrame
 
 class S3AEHostilityExperiment:
-    """Load Qwen3-1.7B and compare baseline vs S3AE hostility steering."""
+    """Load Qwen3-1.7B and steer supervised S3AE units (hostility by default)."""
 
     def __init__(
         self,
@@ -342,12 +343,13 @@ class S3AEHostilityExperiment:
         layer: int,
         strength: float,
         diagnostics: list[dict[str, Any]],
+        feature_index: int = HOSTILITY_INDEX,
     ):
         """Apply the reference S3AE decoder-direction intervention at decode time."""
         first_call = {"value": True}
         generation_step = {"value": 0}
         sae = self.saes[layer]
-        direction_cpu = sae.decoder.weight[:, HOSTILITY_INDEX].detach().float().cpu()
+        direction_cpu = sae.decoder.weight[:, feature_index].detach().float().cpu()
 
         def hook(module, inputs, output):
             hidden = output[0] if isinstance(output, tuple) else output
@@ -380,6 +382,7 @@ class S3AEHostilityExperiment:
                     diagnostics.append(
                         {
                             "layer": int(layer),
+                            "feature_index": int(feature_index),
                             "generation_step": int(generation_step["value"]),
                             "batch_index": int(batch_idx),
                             "token_in_call": int(token_idx),
@@ -413,6 +416,7 @@ class S3AEHostilityExperiment:
         top_k: int,
         repetition_penalty: float,
         seed: Optional[int],
+        feature_index: int = HOSTILITY_INDEX,
     ) -> tuple[str, pd.DataFrame]:
         self._seed_everything(seed)
         rendered = self._render_prompt(prompt)
@@ -427,7 +431,7 @@ class S3AEHostilityExperiment:
         if strength != 0:
             for layer in layers:
                 handle = self._layer_modules[int(layer)].register_forward_hook(
-                    self._make_layer_hook(int(layer), float(strength), diagnostics)
+                    self._make_layer_hook(int(layer), float(strength), diagnostics, feature_index)
                 )
                 handles.append(handle)
 
@@ -468,8 +472,21 @@ class S3AEHostilityExperiment:
         top_k: int = 0,
         repetition_penalty: float = 1.0,
         seed: Optional[int] = 42,
+        feature_index: int = HOSTILITY_INDEX,
     ) -> GenerationResult:
-        """Generate one answer."""
+        """Generate one answer using supervised feature 0..11.
+
+        Negative strength subtracts the decoder direction; it does not clamp
+        or zero the corresponding ReLU SAE activation. Hostility remains the
+        default for compatibility with the original demo.
+        """
+        if (
+            isinstance(feature_index, bool)
+            or not isinstance(feature_index, Integral)
+            or not 0 <= feature_index < len(S3AE_LABELS)
+        ):
+            raise ValueError("feature_index must be an integer in 0..11 (supervised S3AE units).")
+        feature_index = int(feature_index)
         selected_layers = tuple(self.layers if layers is None else (int(x) for x in layers))
         unknown = set(selected_layers) - set(self.layers)
         if unknown:
@@ -487,6 +504,7 @@ class S3AEHostilityExperiment:
             top_k=top_k,
             repetition_penalty=repetition_penalty,
             seed=seed,
+            feature_index=feature_index,
         )
         return GenerationResult(text=text, diagnostics=diagnostics)
 
@@ -503,6 +521,7 @@ class S3AEHostilityExperiment:
         repetition_penalty: float = 1.0,
         seed: int = 42,
         verbose: bool = True,
+        feature_index: int = HOSTILITY_INDEX,
     ) -> pd.DataFrame:
         """Run paired baseline/steered generations and return a DataFrame.
         """
@@ -533,6 +552,7 @@ class S3AEHostilityExperiment:
                 top_k=top_k,
                 repetition_penalty=repetition_penalty,
                 seed=seed + prompt_id,
+                feature_index=feature_index,
             )
             for strength in strengths:
                 if abs(strength) < 1e-12:
@@ -551,11 +571,14 @@ class S3AEHostilityExperiment:
                         top_k=top_k,
                         repetition_penalty=repetition_penalty,
                         seed=seed + prompt_id,
+                        feature_index=feature_index,
                     )
                 rows.append(
                     {
                         "prompt_id": prompt_id,
                         "prompt": prompt,
+                        "feature_index": int(feature_index),
+                        "feature": S3AE_LABELS[feature_index],
                         "strength": strength,
                         "layers": tuple(selected_layers),
                         "baseline": baseline.text,

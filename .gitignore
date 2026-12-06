@@ -1,5 +1,7 @@
+.DS_Store
 .git
 .gradio
 .vscode
+/.venv
 
 **/*__pycache__
