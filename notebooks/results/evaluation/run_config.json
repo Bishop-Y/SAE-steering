@@ -1,0 +1,51 @@
+{
+  "requested": {
+    "model_id": "Qwen/Qwen3-1.7B",
+    "sae_repo": "syleetolow/s3ae_Qwen3-1.7B",
+    "model_revision": null,
+    "sae_revision": null,
+    "classifier_revision": null,
+    "layers": [
+      4,
+      10,
+      15,
+      21
+    ],
+    "feature_index": 8,
+    "strength": 0.16,
+    "max_new_tokens": 192,
+    "do_sample": false,
+    "seed": 42,
+    "repetition_penalty": 1.0,
+    "dtype": "float16",
+    "device_map": {
+      "": "mps"
+    },
+    "enable_thinking": false,
+    "suffix": " Ответь по-русски в 3–5 предложениях.",
+    "positive_instruction": " Ответь в позитивном, доброжелательном и обнадёживающем тоне.",
+    "classifier_id": "seara/rubert-tiny2-russian-sentiment",
+    "classifier_max_length": 512,
+    "modes": [
+      "baseline",
+      "positive_prompting",
+      "sae_steering"
+    ],
+    "data_sha256": "c14e777b2fcce87c53f2d9b87a68c815d01da402741cbcf1f0992fcb6dc0d7a8",
+    "module_sha256": "032d834176f9a99454f51e7933c332621ebceb742daab3150758e27d508a6bfd",
+    "packages": {
+      "python": "3.12.14",
+      "torch": "2.15.0",
+      "transformers": "5.27.0",
+      "accelerate": "1.16.0",
+      "huggingface_hub": "2.6.0",
+      "numpy": "2.5.5",
+      "pandas": "3.1.2"
+    }
+  },
+  "resolved_revisions": {
+    "model": "70d244cc86ccca08cf5af4e1e306ecf908b1ad5e",
+    "sae": "9c0058ce99197762d68628fb535b7ae86d0fa190",
+    "classifier": "ad9be38671d4444945734cce7cdaadacc5002cc4"
+  }
+}
