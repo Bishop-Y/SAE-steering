@@ -1,4 +1,4 @@
-"""ML-модуль №1: steering-движок, каталог и загрузка S3AE."""
+"""Steering-движок, каталог S3AE и эксперименты."""
 
 from app.ml.catalog import (
     DEFAULT_MODEL_NAME,
@@ -19,6 +19,8 @@ from app.ml.exceptions import (
     UnknownFeatureError,
     UnsupportedModelError,
 )
+from app.ml.experiments import SAEExperimentRunner
+from app.ml.metrics import SentimentClassifier, calculate_metrics
 from app.ml.s3ae import S3AE, load_s3ae_checkpoints
 
 __all__ = [
@@ -31,9 +33,12 @@ __all__ = [
     "InvalidSteeringError",
     "ModelInfo",
     "S3AESteeringEngine",
+    "SAEExperimentRunner",
+    "SentimentClassifier",
     "SteeringEngineError",
     "UnknownFeatureError",
     "UnsupportedModelError",
+    "calculate_metrics",
     "get_feature",
     "get_model",
     "is_feature_compatible",

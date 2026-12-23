@@ -26,3 +26,20 @@
 
 - [Sparse Autoencoders Find Highly Interpretable Features in Language Models](https://arxiv.org/abs/2309.08600)
 - [Scaling and Evaluating Sparse Autoencoders](https://arxiv.org/abs/2406.04093)
+
+## Минимальное приложение (чекпоинт 4)
+
+Запуск Gradio (Python 3.11+):
+
+```bash
+python -m pip install "pydantic>=2,<3" torch numpy "transformers>=4.51" huggingface_hub gradio pandas pytest
+python -m app.ui
+```
+
+В приложении можно сравнить обычную генерацию со стирингом и провести эксперимент на нескольких промптах с разной силой стиринга.
+
+Запуск тестов:
+
+```bash
+python -m pytest tests/ml
+```
