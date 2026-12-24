@@ -42,6 +42,10 @@ flowchart LR
     FastAPI --> Qwen[Qwen + S3AE]
 ```
 
+### Демонстрация
+
+![Сравнение ответов Qwen со steering и без него, эксперимент с разной силой steering и история запросов в Gradio](docs/demo.gif)
+
 ### Запуск
 
 Установите Docker Compose и Python 3, затем выполните из корня репозитория:
