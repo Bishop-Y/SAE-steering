@@ -71,10 +71,3 @@ FastAPI реализует HTTP API и управляет ML-компонент�
 | `DELETE /history` | Защищённое удаление собственной истории |
 | Фильтрация и пагинация | `GET /history` |
 | Инженерные проверки | Ruff, mypy, pytest и TestClient |
-
-## Результаты тестирования
-
-- 49 автоматических тестов.
-- 3 теста на реальной Qwen и S3AE.
-- Успешные проверки Ruff и mypy.
-- Docker Compose с работающими PostgreSQL, FastAPI и Gradio.
