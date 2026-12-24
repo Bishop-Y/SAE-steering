@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sae-steering"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "pydantic>=2,<3",
+    "pydantic-settings>=2,<3",
+    "torch",
+    "numpy",
+    "transformers>=4.51",
+    "huggingface-hub",
+    "sqlalchemy>=2,<3",
+    "psycopg[binary]>=3,<4",
+    "alembic>=1,<2",
+    "PyJWT>=2,<3",
+    "argon2-cffi>=23",
+    "python-multipart",
+]
+
+[project.optional-dependencies]
+ui = [
+    "gradio",
+    "pandas",
+    "httpx",
+]
+dev = [
+    "pytest",
+    "httpx",
+    "ruff",
+    "mypy",
+    "pandas-stubs",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.mypy]
+explicit_package_bases = true
+python_version = "3.11"
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["notebooks"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

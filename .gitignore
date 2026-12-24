@@ -9,3 +9,9 @@
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+.env
+
+/.cache/
+/.venv-evaluation/
+/evaluation_run.log
+*.egg-info/

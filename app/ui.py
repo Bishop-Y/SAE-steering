@@ -1,65 +1,84 @@
-"""Минимальный интерфейс Gradio для генерации и экспериментов (EXP-04)."""
+"""Gradio frontend using the FastAPI HTTP endpoints."""
 
 from __future__ import annotations
+
+import os
 
 import gradio as gr
 import pandas as pd
 
-from app.contracts import (
-    ExperimentRequest,
-    ExperimentRunner,
-    GenerationRequest,
-    Generator,
-    SteeringConfig,
-)
-from app.ml.catalog import (
-    DEFAULT_MAX_NEW_TOKENS,
-    DEFAULT_MODEL_NAME,
-    DEFAULT_STRENGTH,
-    MAX_NEW_TOKENS_LIMIT,
-    RECOMMENDED_STRENGTHS,
-    STEERING_LAYERS,
-    SUPPORTED_MODELS,
-    get_feature,
-    list_features,
-)
-from app.ml.engine import MAX_ABS_STRENGTH
-from app.ml.exceptions import SteeringEngineError
-from app.ml.experiments import validate_steering
+from app.contracts import ExperimentRequest, ExperimentResult, GenerationRequest, SteeringConfig
+from app.ui_client import BackendClient, BackendError
 
 
-def configuration_name(steering: SteeringConfig | None) -> str:
-    if steering is None:
-        return "Baseline"
-    return f"{get_feature(steering.feature_id).name} | strength={steering.strength:g}"
+def require_token(token: str | None) -> str:
+    if not token:
+        raise gr.Error("Сначала войдите в сервис")
+    return token
 
 
-def create_demo(generator: Generator, runner: ExperimentRunner) -> gr.Blocks:
-    """Создаёт UI поверх контрактов генерации и экспериментов."""
-    def compare(
-        model: str, prompt: str, feature: int, layers: list[int],
-        strength: float, max_tokens: int,
-    ) -> tuple[str, str]:
+def empty_chart() -> pd.DataFrame:
+    return pd.DataFrame(columns=["Конфигурация", "Positive Rate, %"])
+
+
+def create_demo(api: BackendClient) -> gr.Blocks:
+    model_catalog = api.models()
+    model_info = model_catalog[0]
+    feature_catalog = api.features(model_info.name)
+    feature_names = {feature.id: feature.name for feature in feature_catalog}
+    default_feature = next((feature for feature in feature_catalog if feature.id == 8), feature_catalog[0])
+    models = [model.name for model in model_catalog]
+    features = [(feature.name, feature.id) for feature in feature_catalog]
+
+    def configuration_name(steering: SteeringConfig | None) -> str:
+        if steering is None:
+            return "Baseline"
+        return f"{feature_names.get(steering.feature_id, str(steering.feature_id))} | strength={steering.strength:g}"
+
+    def register(username: str, password: str) -> str:
         try:
-            steering = SteeringConfig(
-                feature_id=feature, layers=layers, strength=strength
-            )
-            validate_steering(model, steering)
+            user = api.register(username, password)
+            return f"Пользователь {user.username} зарегистрирован. Выполните вход."
+        except BackendError as exc:
+            raise gr.Error(str(exc)) from exc
+
+    def login(username: str, password: str) -> tuple[object, ...]:
+        try:
+            token = api.login(username, password).access_token
+        except BackendError as exc:
+            raise gr.Error(str(exc)) from exc
+        return (
+            token, f"Вы вошли как {username}", "", gr.update(visible=True),
+            None, "", "", "", [], [], empty_chart(), [], {}, "", [], None,
+        )
+
+    def logout() -> tuple[object, ...]:
+        return (
+            None, "Вы вышли из сервиса", "", gr.update(visible=False),
+            None, "", "", "", [], [], empty_chart(), [], {}, "", [], None,
+        )
+
+    def compare(
+        token: str | None, model: str, prompt: str, feature: int,
+        layers: list[int], strength: float, max_tokens: int,
+    ) -> tuple[str, str]:
+        access_token = require_token(token)
+        try:
+            steering = SteeringConfig(feature_id=feature, layers=layers, strength=strength)
             request = GenerationRequest(
                 model_name=model, prompt=prompt, max_new_tokens=max_tokens
             )
-            baseline = generator.generate(request)
-            steered = generator.generate(
-                request.model_copy(update={"steering": steering})
-            )
+            baseline = api.generate(access_token, request)
+            steered = api.generate(access_token, request.model_copy(update={"steering": steering}))
             return baseline.generated_text, steered.generated_text
-        except (ValueError, SteeringEngineError) as exc:
+        except (ValueError, BackendError) as exc:
             raise gr.Error(str(exc)) from exc
 
-    def experiment(
-        model: str, prompts: str, feature: int, layers: list[int],
+    def submit_experiment(
+        token: str | None, model: str, prompts: str, feature: int, layers: list[int],
         strengths: str, max_tokens: int, include_baseline: bool,
-    ) -> tuple[list[list[object]], list[list[object]], pd.DataFrame]:
+    ) -> tuple[int, str, list[list[object]], list[list[object]], pd.DataFrame]:
+        access_token = require_token(token)
         try:
             values = [float(value.strip()) for value in strengths.split(",")]
             request = ExperimentRequest(
@@ -72,12 +91,16 @@ def create_demo(generator: Generator, runner: ExperimentRunner) -> gr.Blocks:
                 max_new_tokens=max_tokens,
                 include_baseline=include_baseline,
             )
-            result = runner.run(request)
-        except (ValueError, SteeringEngineError) as exc:
+            job = api.submit(access_token, request)
+        except (ValueError, BackendError) as exc:
             raise gr.Error(str(exc)) from exc
+        return job.id, f"Эксперимент #{job.id}: {job.status}", [], [], empty_chart()
 
+    def render_result(
+        result: ExperimentResult,
+    ) -> tuple[list[list[object]], list[list[object]], pd.DataFrame]:
         summary: list[list[object]] = []
-        chart = []
+        chart: list[dict[str, object]] = []
         for index, row in enumerate(result.summary):
             label = configuration_name(row.steering)
             metrics = row.metrics
@@ -105,103 +128,208 @@ def create_demo(generator: Generator, runner: ExperimentRunner) -> gr.Blocks:
         ]
         return summary, items, pd.DataFrame(chart)
 
-    models = [model.name for model in SUPPORTED_MODELS]
-    features = [(feature.name, feature.id) for feature in list_features()]
+    def poll_experiment(token: str | None, job_id: int | None) -> tuple[object, ...]:
+        if not token or job_id is None:
+            return (gr.skip(),) * 5
+        try:
+            job = api.experiment(token, job_id)
+        except BackendError as exc:
+            return None, str(exc), gr.skip(), gr.skip(), gr.skip()
+        message = f"Эксперимент #{job.id}: {job.status}"
+        if job.status == "failed":
+            return None, f"{message}. {job.error or ''}", [], [], empty_chart()
+        if job.result is None:
+            return job_id, message, gr.skip(), gr.skip(), gr.skip()
+        summary, items, plot_data = render_result(job.result)
+        return None, message, summary, items, plot_data
 
-    with gr.Blocks(title="SAE Steering") as demo:
+    def load_experiment(token: str | None, experiment_id: float | None) -> tuple[object, ...]:
+        require_token(token)
+        if experiment_id is None or experiment_id <= 0 or int(experiment_id) != experiment_id:
+            raise gr.Error("Введите ID эксперимента")
+        result = poll_experiment(token, int(experiment_id))
+        if isinstance(result[0], int):
+            return result[0], result[1], [], [], empty_chart()
+        return result
+
+    def refresh_experiments(token: str | None) -> list[list[object]]:
+        try:
+            page = api.experiments(require_token(token))
+        except BackendError as exc:
+            raise gr.Error(str(exc)) from exc
+        return [
+            [job.id, job.status, job.created_at.isoformat(), job.error]
+            for job in page.items
+        ]
+
+    def refresh_history(token: str | None, offset: int = 0) -> tuple[list[list[object]], dict[str, object], str]:
+        access_token = require_token(token)
+        try:
+            page = api.history(access_token, limit=50, offset=int(offset))
+            stats = api.stats(access_token)
+        except BackendError as exc:
+            raise gr.Error(str(exc)) from exc
+        rows: list[list[object]] = [
+            [
+                row.id, row.created_at.isoformat(), configuration_name(row.request.steering),
+                row.request.prompt, row.result.generated_text if row.result else row.error,
+                row.status, round(row.latency_ms, 2),
+            ]
+            for row in page.items
+        ]
+        return rows, stats.model_dump(mode="json"), f"Всего записей: {page.total}"
+
+    def clear_history(token: str | None) -> tuple[list[list[object]], dict[str, object], str]:
+        access_token = require_token(token)
+        try:
+            api.clear_history(access_token)
+        except BackendError as exc:
+            raise gr.Error(str(exc)) from exc
+        return refresh_history(access_token)
+
+    with gr.Blocks(title="SAE Steering", analytics_enabled=False) as demo:
         gr.Markdown("# SAE Steering")
-        with gr.Tab("Генерация"):
-            with gr.Row():
-                model = gr.Dropdown(models, value=DEFAULT_MODEL_NAME, label="Модель")
-                feature = gr.Dropdown(features, value=8, label="Признак S3AE")
-            layers = gr.CheckboxGroup(
-                list(STEERING_LAYERS), value=list(STEERING_LAYERS), label="Слои"
-            )
-            strength = gr.Slider(
-                -MAX_ABS_STRENGTH, MAX_ABS_STRENGTH, value=DEFAULT_STRENGTH,
-                step=0.01, label="Сила steering",
-            )
-            max_tokens = gr.Slider(
-                1, MAX_NEW_TOKENS_LIMIT, value=DEFAULT_MAX_NEW_TOKENS,
-                step=1, label="Максимум новых токенов",
-            )
-            prompt = gr.Textbox(
-                label="Промпт", lines=3, value=get_feature(8).examples[0]
-            )
-            generate = gr.Button("Сравнить ответы", variant="primary")
-            with gr.Row():
-                baseline = gr.Textbox(label="Baseline", lines=8, interactive=False)
-                steered = gr.Textbox(label="Steering", lines=8, interactive=False)
-            generate.click(
-                compare, [model, prompt, feature, layers, strength, max_tokens],
-                [baseline, steered], concurrency_id="inference", concurrency_limit=1,
-            )
+        token = gr.State(None)
+        job_id = gr.State(None)
+        with gr.Row():
+            username = gr.Textbox(label="Имя пользователя")
+            password = gr.Textbox(label="Пароль", type="password")
+        with gr.Row():
+            register_button = gr.Button("Регистрация")
+            login_button = gr.Button("Войти", variant="primary")
+            logout_button = gr.Button("Выйти")
+        auth_status = gr.Markdown("Войдите в сервис")
 
-        with gr.Tab("Эксперименты"):
-            with gr.Row():
-                exp_model = gr.Dropdown(
-                    models, value=DEFAULT_MODEL_NAME, label="Модель"
+        with gr.Tabs(visible=False) as tabs:
+            with gr.Tab("Генерация"):
+                with gr.Row():
+                    model = gr.Dropdown(models, value=model_info.name, label="Модель")
+                    feature = gr.Dropdown(features, value=default_feature.id, label="Признак S3AE")
+                layers = gr.CheckboxGroup(
+                    list(model_info.steering_layers), value=list(model_info.steering_layers), label="Слои"
                 )
-                exp_feature = gr.Dropdown(features, value=8, label="Признак S3AE")
-            exp_layers = gr.CheckboxGroup(
-                list(STEERING_LAYERS), value=list(STEERING_LAYERS), label="Слои"
-            )
-            strengths = gr.Textbox(
-                label="Значения силы (через запятую)",
-                value=", ".join(map(str, RECOMMENDED_STRENGTHS)),
-            )
-            prompts = gr.Textbox(
-                label="Промпты (по одному на строку)", lines=5,
-                value=(
-                    "Опиши утро в небольшой пекарне перед открытием.\n"
-                    "Опиши атмосферу вечернего рынка в небольшом городе."
-                ),
-            )
-            exp_max_tokens = gr.Slider(
-                1, MAX_NEW_TOKENS_LIMIT, value=DEFAULT_MAX_NEW_TOKENS,
-                step=1, label="Максимум новых токенов",
-            )
-            include_baseline = gr.Checkbox(value=True, label="Включить baseline")
-            run = gr.Button("Запустить эксперимент", variant="primary")
-            summary = gr.Dataframe(
-                headers=[
-                    "Конфигурация", "Ответов", "Positive Rate, %", "Среднее токенов",
-                    "Среднее время, мс", "Токенов/с", "Пустых, %",
-                ],
-                datatype=[
-                    "str", "number", "number", "number", "number", "number", "number"
-                ],
-                label="Метрики", interactive=False,
-            )
-            gr.Markdown(
-                "Positive Rate — оценка тональности русскоязычных ответов, "
-                "а не качества или выполнения запроса."
-            )
-            plot = gr.BarPlot(
-                x="Конфигурация", y="Positive Rate, %", y_lim=[0, 100],
-                title="Доля позитивных ответов",
-            )
-            items = gr.Dataframe(
-                headers=["Конфигурация", "Промпт", "Ответ", "Сентимент", "P(positive)"],
-                datatype=["str", "str", "str", "str", "number"],
-                label="Ответы", interactive=False, wrap=True,
-            )
-            run.click(
-                experiment,
-                [exp_model, prompts, exp_feature, exp_layers, strengths,
-                 exp_max_tokens, include_baseline],
-                [summary, items, plot], concurrency_id="inference", concurrency_limit=1,
-            )
+                strength = gr.Slider(
+                    -1.0, 1.0, value=default_feature.default_strength, step=0.01, label="Сила steering"
+                )
+                max_tokens = gr.Slider(
+                    1, model_info.max_new_tokens_limit, value=model_info.default_max_new_tokens,
+                    step=1, label="Максимум новых токенов",
+                )
+                prompt = gr.Textbox(label="Промпт", lines=3, value=default_feature.examples[0])
+                generate = gr.Button("Сравнить ответы", variant="primary")
+                with gr.Row():
+                    baseline = gr.Textbox(label="Baseline", lines=8, interactive=False)
+                    steered = gr.Textbox(label="Steering", lines=8, interactive=False)
+                generate.click(
+                    compare, [token, model, prompt, feature, layers, strength, max_tokens],
+                    [baseline, steered], api_name="compare",
+                )
+
+            with gr.Tab("Эксперименты"):
+                with gr.Row():
+                    exp_model = gr.Dropdown(models, value=model_info.name, label="Модель")
+                    exp_feature = gr.Dropdown(features, value=default_feature.id, label="Признак S3AE")
+                exp_layers = gr.CheckboxGroup(
+                    list(model_info.steering_layers), value=list(model_info.steering_layers), label="Слои"
+                )
+                strengths = gr.Textbox(
+                    label="Значения силы (через запятую)",
+                    value=", ".join(map(str, default_feature.recommended_strengths)),
+                )
+                prompts = gr.Textbox(
+                    label="Промпты (по одному на строку)", lines=5,
+                    value=("Опиши утро в небольшой пекарне перед открытием.\n"
+                           "Опиши атмосферу вечернего рынка в небольшом городе."),
+                )
+                exp_max_tokens = gr.Slider(
+                    1, model_info.max_new_tokens_limit, value=model_info.default_max_new_tokens,
+                    step=1, label="Максимум новых токенов",
+                )
+                include_baseline = gr.Checkbox(value=True, label="Включить baseline")
+                run = gr.Button("Запустить эксперимент", variant="primary")
+                job_status = gr.Markdown()
+                summary = gr.Dataframe(
+                    headers=[
+                        "Конфигурация", "Ответов", "Positive Rate, %", "Среднее токенов",
+                        "Среднее время, мс", "Токенов/с", "Пустых, %",
+                    ],
+                    datatype=["str", "number", "number", "number", "number", "number", "number"],
+                    label="Метрики", interactive=False,
+                )
+                gr.Markdown("Positive Rate характеризует тональность русскоязычных ответов.")
+                plot = gr.BarPlot(
+                    x="Конфигурация", y="Positive Rate, %", y_lim=[0, 100],
+                    title="Доля позитивных ответов",
+                )
+                items = gr.Dataframe(
+                    headers=["Конфигурация", "Промпт", "Ответ", "Сентимент", "P(positive)"],
+                    datatype=["str", "str", "str", "str", "number"],
+                    label="Ответы", interactive=False, wrap=True,
+                )
+                run.click(
+                    submit_experiment,
+                    [token, exp_model, prompts, exp_feature, exp_layers, strengths,
+                     exp_max_tokens, include_baseline],
+                    [job_id, job_status, summary, items, plot], api_name="submit_experiment",
+                )
+                timer = gr.Timer(2.0)
+                timer.tick(
+                    poll_experiment, [token, job_id],
+                    [job_id, job_status, summary, items, plot], api_name="poll_experiment", queue=False,
+                )
+                gr.Markdown("### Мои эксперименты")
+                list_button = gr.Button("Обновить список")
+                experiment_table = gr.Dataframe(
+                    headers=["ID", "Статус", "Создан", "Ошибка"], interactive=False,
+                )
+                list_button.click(refresh_experiments, [token], [experiment_table], api_name="experiments")
+                selected_experiment = gr.Number(label="ID эксперимента", precision=0)
+                load_button = gr.Button("Показать результат")
+                load_button.click(
+                    load_experiment, [token, selected_experiment],
+                    [job_id, job_status, summary, items, plot], api_name="load_experiment",
+                )
+
+            with gr.Tab("История и статистика"):
+                with gr.Row():
+                    history_offset = gr.Number(label="Смещение", value=0, precision=0, minimum=0)
+                    refresh = gr.Button("Обновить", variant="primary")
+                    delete = gr.Button("Удалить мою историю")
+                count = gr.Markdown()
+                history_table = gr.Dataframe(
+                    headers=["ID", "Создан", "Конфигурация", "Промпт", "Ответ", "Статус", "Latency, мс"],
+                    interactive=False, wrap=True,
+                )
+                stats_view = gr.JSON(label="Статистика")
+                refresh.click(
+                    refresh_history, [token, history_offset], [history_table, stats_view, count],
+                    api_name="history",
+                )
+                delete.click(
+                    clear_history, [token], [history_table, stats_view, count], api_name="clear_history"
+                )
+
+        auth_outputs = [
+            token, auth_status, password, tabs, job_id, job_status, baseline, steered,
+            summary, items, plot, history_table, stats_view, count,
+            experiment_table, selected_experiment,
+        ]
+        register_button.click(register, [username, password], [auth_status], api_name="register")
+        login_button.click(login, [username, password], auth_outputs, api_name="login")
+        logout_button.click(logout, [], auth_outputs, api_name="logout")
+
     return demo
 
 
 def main() -> None:
-    """Автономный запуск для проверки до интеграции с FastAPI."""
-    from app.ml import S3AESteeringEngine, SAEExperimentRunner
-
-    engine = S3AESteeringEngine(verbose=True)
-    engine.load()
-    create_demo(engine, SAEExperimentRunner(engine)).queue().launch()
+    api = BackendClient(os.environ.get("SAE_BACKEND_URL", "http://127.0.0.1:8000"))
+    try:
+        create_demo(api).queue().launch(
+            server_name=os.environ.get("SAE_UI_HOST", "127.0.0.1"),
+            server_port=7860,
+        )
+    finally:
+        api.close()
 
 
 if __name__ == "__main__":

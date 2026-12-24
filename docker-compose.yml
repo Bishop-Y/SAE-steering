@@ -1,0 +1,72 @@
+x-app: &app
+  image: sae-steering:local
+  pull_policy: never
+
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${SAE_DB_NAME}
+      POSTGRES_USER: ${SAE_DB_USER}
+      POSTGRES_PASSWORD: ${SAE_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:${SAE_DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  migrate:
+    <<: *app
+    env_file: .env
+    environment:
+      SAE_DB_HOST: db
+      SAE_DB_PORT: 5432
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    build: .
+    env_file: .env
+    environment:
+      SAE_DB_HOST: db
+      SAE_DB_PORT: 5432
+      SAE_DEVICE: cpu
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-0}
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - "${SAE_HF_CACHE:-hf_cache}:/home/sae/.cache/huggingface"
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 10m
+
+  ui:
+    <<: *app
+    environment:
+      SAE_BACKEND_URL: http://api:8000
+      SAE_UI_HOST: "0.0.0.0"
+    command: ["python", "-m", "app.ui"]
+    ports:
+      - "127.0.0.1:7860:7860"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  postgres_data:
+  hf_cache:

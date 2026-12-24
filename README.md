@@ -27,19 +27,90 @@
 - [Sparse Autoencoders Find Highly Interpretable Features in Language Models](https://arxiv.org/abs/2309.08600)
 - [Scaling and Evaluating Sparse Autoencoders](https://arxiv.org/abs/2406.04093)
 
-## Минимальное приложение (чекпоинт 4)
+## Сервис (чекпоинт 4)
 
-Запуск Gradio (Python 3.11+):
+Интерактивное приложение для управления поведением Qwen3-1.7B с помощью SAE steering, сравнения генераций и оценки их характеристик.
 
-```bash
-python -m pip install "pydantic>=2,<3" torch numpy "transformers>=4.51" huggingface_hub gradio pandas pytest
-python -m app.ui
+**Стек:** FastAPI, Gradio, PostgreSQL, SQLAlchemy, Alembic, PyTorch.
+
+[Описание сервиса, архитектуры и выполнения требований чекпоинта](docs/service.md).
+
+```mermaid
+flowchart LR
+    Gradio --> FastAPI
+    FastAPI --> PostgreSQL
+    FastAPI --> Qwen[Qwen + S3AE]
 ```
 
-В приложении можно сравнить обычную генерацию со стирингом и провести эксперимент на нескольких промптах с разной силой стиринга.
+### Запуск
 
-Запуск тестов:
+Установите Docker Compose и Python 3, затем выполните из корня репозитория:
 
 ```bash
-python -m pytest tests/ml
+bash scripts/start.sh
+```
+
+Скрипт создаёт `.env` со случайными секретами при первом запуске, собирает образ и поднимает контейнеры. Миграции применяются автоматически. Данные и веса моделей сохраняются в Docker volumes.
+
+- Gradio: http://localhost:7860
+- Swagger: http://localhost:8000/docs
+
+В Docker используется CPU. При наличии локального кэша моделей можно запустить сервис без повторной загрузки весов:
+
+```bash
+SAE_HF_CACHE="$PWD/.cache/huggingface" HF_HUB_OFFLINE=1 bash scripts/start.sh
+```
+
+### Пример API
+
+Регистрация и получение токена:
+
+```bash
+curl http://localhost:8000/auth/register \
+  --json '{"username":"demo_user","password":"demo-password-123"}'
+
+TOKEN=$(curl -fsS http://localhost:8000/auth/token \
+  -d 'username=demo_user&password=demo-password-123' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])')
+```
+
+Генерация со steering:
+
+```bash
+curl http://localhost:8000/forward \
+  -H "Authorization: Bearer $TOKEN" \
+  --json '{
+    "prompt": "Опиши утро в парке",
+    "steering": {
+      "feature_id": 8,
+      "strength": 0.16,
+      "layers": [4, 10, 15, 21]
+    }
+  }'
+```
+
+### Тестирование
+
+Подготовьте Python-окружение (Python 3.11+) и отдельную тестовую базу `sae_test` (создаётся один раз). PostgreSQL должен быть запущен.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e '.[ui,dev]'
+docker compose exec -T db createdb -U sae sae_test
+SAE_DB_NAME=sae_test alembic upgrade head
+```
+
+Проверки:
+
+```bash
+ruff check .
+mypy app
+pytest
+```
+
+Дополнительный прогон на настоящей модели:
+
+```bash
+HF_HOME="$PWD/.cache/huggingface" SAE_RUN_REAL_TESTS=1 pytest tests/ml/test_engine_real.py
 ```
